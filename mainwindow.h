@@ -74,17 +74,12 @@ private slots:
     void setWhenIdle(int action); // WhenIdle; toggles the pending action
     void requestQuit();
     void setupCornerControls();
-    void setupSamplingPresets();
     void tuneMoe();              // llama-bench over --n-cpu-moe values
     void appendLog(const QString &line);
     void clearLog();
     void applyLogFilter();       // shows the lines that match the Log tab filter
     bool logLineVisible(const QString &line) const;
     void copyCommandLine();
-    void updatePresetCombo();    // selects the preset the sampling values match, if any
-    void applySamplingPreset(int index);
-    void saveSamplingPreset();
-    void deleteSamplingPreset();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -111,12 +106,10 @@ private:
     QAction *m_restartIdleAction = nullptr;
     QToolButton *m_applyButton = nullptr;     // "Restart to Apply", shown while settings differ from the running server
     QTimer *m_pendingTimer = nullptr;
-    QComboBox *m_presetCombo = nullptr;
     QToolButton *m_tuneMoeButton = nullptr;
     QStringList m_logLines;      // the whole log; the view may show only the lines matching the filter
     QLineEdit *m_logFilterEdit = nullptr;
     QCheckBox *m_logProblemsCheck = nullptr;
-    QToolButton *m_deletePresetButton = nullptr;
     QAction *m_stopIdleAction = nullptr;
     enum WhenIdle { IdleNothing, IdleRestart, IdleStop };
     WhenIdle m_whenIdle = IdleNothing; // done once no request is being processed
