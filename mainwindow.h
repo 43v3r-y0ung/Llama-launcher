@@ -146,6 +146,8 @@ private:
     QString m_savedDevice;       // device id to select once the device list is loaded
     QString m_gpuName;           // AMD GPU name as llama-server reports it, for the monitor
     int m_probeGeneration = 0;
+    mutable QString m_loadModeFor;  // the executable (path and time) serverHasLoadMode() was read for
+    mutable bool m_hasLoadMode = false;
     bool m_loading = false;      // suppresses change handlers while settings are applied
 
     void setupSystemTray();
@@ -177,6 +179,9 @@ private:
     QStringList buildArguments() const;
 
     QString serverExecutable() const;
+    // Whether the llama-server has --load-mode, which replaced --mlock and --no-mmap
+    // (read from its --help once per executable and build).
+    bool serverHasLoadMode() const;
     void refreshServerInfo();
     void runServerProbe(const QStringList &args, std::function<void(bool ok, const QString &output)> onDone);
     void populateDevices(const QString &listOutput);

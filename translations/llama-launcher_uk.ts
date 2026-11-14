@@ -368,23 +368,23 @@
     </message>
     <message>
         <location filename="../mainwindow.ui" line="615"/>
-        <source>Lock model in RAM (--mlock)</source>
-        <translation>Закріпити модель у пам’яті (--mlock)</translation>
+        <source>Lock model in RAM</source>
+        <translation>Закріпити модель у пам’яті</translation>
     </message>
     <message>
         <location filename="../mainwindow.ui" line="618"/>
-        <source>Prevent the system from swapping the model out.</source>
-        <translation>Не дозволяти системі вивантажувати модель у своп.</translation>
+        <source>Prevent the system from swapping the model out (--mlock; --load-mode with a newer llama-server).</source>
+        <translation>Не дозволяти системі вивантажувати модель у своп (--mlock; у новішому llama-server — --load-mode).</translation>
     </message>
     <message>
         <location filename="../mainwindow.ui" line="625"/>
-        <source>Load model fully instead of mapping it (--no-mmap)</source>
-        <translation>Завантажувати модель повністю, без відображення файлу (--no-mmap)</translation>
+        <source>Load model fully instead of mapping it</source>
+        <translation>Завантажувати модель повністю, без відображення файлу</translation>
     </message>
     <message>
         <location filename="../mainwindow.ui" line="628"/>
-        <source>Read the whole model into memory at start instead of memory-mapping the file.</source>
-        <translation>Прочитати всю модель у пам’ять під час запуску замість відображення файлу в пам’ять.</translation>
+        <source>Read the whole model into memory at start instead of memory-mapping the file (--no-mmap; --load-mode none with a newer llama-server). Recommended when MoE experts are kept on the CPU.</source>
+        <translation>Прочитати всю модель у пам’ять під час запуску замість відображення файлу в пам’ять (--no-mmap; у новішому llama-server — --load-mode none). Радимо, коли експерти MoE лишаються на CPU.</translation>
     </message>
     <message>
         <location filename="../mainwindow.ui" line="635"/>

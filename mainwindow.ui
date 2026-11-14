@@ -612,20 +612,20 @@
                               <item row="3" column="1" colspan="2">
                                 <widget class="QCheckBox" name="mlockCheck">
                                   <property name="text">
-                                    <string>Lock model in RAM (--mlock)</string>
+                                    <string>Lock model in RAM</string>
                                   </property>
                                   <property name="toolTip">
-                                    <string>Prevent the system from swapping the model out.</string>
+                                    <string>Prevent the system from swapping the model out (--mlock; --load-mode with a newer llama-server).</string>
                                   </property>
                                 </widget>
                               </item>
                               <item row="4" column="1" colspan="2">
                                 <widget class="QCheckBox" name="noMmapCheck">
                                   <property name="text">
-                                    <string>Load model fully instead of mapping it (--no-mmap)</string>
+                                    <string>Load model fully instead of mapping it</string>
                                   </property>
                                   <property name="toolTip">
-                                    <string>Read the whole model into memory at start instead of memory-mapping the file.</string>
+                                    <string>Read the whole model into memory at start instead of memory-mapping the file (--no-mmap; --load-mode none with a newer llama-server). Recommended when MoE experts are kept on the CPU.</string>
                                   </property>
                                 </widget>
                               </item>

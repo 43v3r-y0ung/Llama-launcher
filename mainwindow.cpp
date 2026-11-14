@@ -20,6 +20,7 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QNetworkInterface>
+#include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -1335,10 +1336,17 @@ QStringList MainWindow::buildArguments() const
         arguments << "-ctk" << kKvCacheTypes.at(kv) << "-ctv" << kKvCacheTypes.at(kv);
     if (ui->kvOnCpuCheck->isChecked())
         arguments << "--no-kv-offload";
-    if (ui->mlockCheck->isChecked())
-        arguments << "--mlock";
-    if (ui->noMmapCheck->isChecked())
-        arguments << "--no-mmap";
+    // Newer llama-server has one --load-mode instead of --mlock and --no-mmap, and refuses those.
+    const bool mlock = ui->mlockCheck->isChecked();
+    const bool noMmap = ui->noMmapCheck->isChecked();
+    if ((mlock || noMmap) && serverHasLoadMode()) {
+        arguments << "--load-mode" << (mlock ? (noMmap ? "mlock" : "mmap+mlock") : "none");
+    } else {
+        if (mlock)
+            arguments << "--mlock";
+        if (noMmap)
+            arguments << "--no-mmap";
+    }
     if (!ui->threadsAutoCheck->isChecked())
         arguments << "-t" << QString::number(ui->threadsSpin->value());
     if (!ui->batchAutoCheck->isChecked())
@@ -1800,6 +1808,23 @@ void MainWindow::runServerProbe(const QStringList &args, std::function<void(bool
             finish(false);
     });
     probe->start(serverExecutable(), args);
+}
+
+bool MainWindow::serverHasLoadMode() const
+{
+    const QString exe = serverExecutable();
+    const QFileInfo info(exe.contains(QLatin1Char('/')) ? exe : QStandardPaths::findExecutable(exe));
+    const QString key = info.absoluteFilePath() + QLatin1Char('@')
+                        + QString::number(info.lastModified().toMSecsSinceEpoch());
+    if (key != m_loadModeFor) {
+        // Read once per build: a rebuilt server may have it, an older one not.
+        QProcess help;
+        help.setProcessChannelMode(QProcess::MergedChannels);
+        help.start(exe, {QStringLiteral("--help")});
+        m_hasLoadMode = help.waitForFinished(5000) && help.readAll().contains("--load-mode");
+        m_loadModeFor = key;
+    }
+    return m_hasLoadMode;
 }
 
 void MainWindow::refreshServerInfo()
@@ -2318,6 +2343,13 @@ int MainWindow::migrateExtraArgs()
         else if (is({"--mlock"})) flag(ui->mlockCheck, true);
         else if (is({"--no-mmap"})) flag(ui->noMmapCheck, true);
         else if (is({"--mmap"})) flag(ui->noMmapCheck, false);
+        else if (is({"-lm", "--load-mode"}) && (v == QLatin1String("none") || v == QLatin1String("mlock")
+                                                 || v == QLatin1String("mmap+mlock") || v == QLatin1String("mmap")
+                                                 || v == QLatin1String("auto")))
+            valued([&] {
+                ui->mlockCheck->setChecked(v == QLatin1String("mlock") || v == QLatin1String("mmap+mlock"));
+                ui->noMmapCheck->setChecked(v == QLatin1String("none") || v == QLatin1String("mlock"));
+            });
         else if (is({"-t", "--threads"}) && isInt)
             valued([&] { ui->threadsAutoCheck->setChecked(iv <= 0); if (iv > 0) ui->threadsSpin->setValue(iv); });
         else if (is({"-b", "--batch-size"}) && isInt && iv > 0) valued([&] { batch = iv; });
