@@ -2,20 +2,20 @@ Llama Launcher is a lightweight and intuitive C++/Qt GUI wrapper for the llama-s
 
 Key Features
 
-    Compact tabbed window: Model, Server, Advanced, Monitor, Log and Launcher tabs, with a compact Start/Stop button and a menu (Start, Stop, Restart, Quit) at the right end of the tab bar and the server status always visible below the tabs.
+    Compact tabbed window: Model, Server, Monitor, Log and Launcher tabs, with a compact Start/Stop button and a menu (Start, Stop, Restart, Quit) at the right end of the tab bar and the server status always visible below the tabs.
     Model Management:
         Model list: scans a models folder (recursively) for .gguf files and remembers recently used models from elsewhere. Multimodal projectors (mmproj) and the extra parts of split models are hidden.
         Model info read straight from the GGUF header: name, size, layer count, native context length and, for Mixture-of-Experts models, the number of experts.
         VRAM check: warns when the model is larger than the free memory of the selected GPU.
-        Per-model settings: context size, GPU layers, device, MoE, Flash Attention, every option on the Advanced tab and the extra arguments are remembered for each model separately and restored when you switch back.
+        Per-model settings: device and every option on the Model tab, including the extra arguments, are remembered for each model separately and restored when you switch back.
     Intelligent Parameter Optimization:
         Auto GPU Offloading (-ngl auto): Automatically calculates and offloads the maximum possible number of model layers to VRAM for peak performance.
         Native Context Detection (-c 0): Automatically retrieves the model's native context size from its metadata (e.g., 131,072 tokens for Qwen2.5).
         Smart Resource Fitting (--fit on): Dynamically adjusts memory-related parameters to fit your specific hardware, ensuring stable operation without crashes.
         MoE experts on CPU (--cpu-moe / --n-cpu-moe N): for large MoE models on small GPUs, keeps the expert weights in system RAM and the rest in VRAM. On a 4 GB card this doubled prompt processing speed for a 35B-A3B model compared to leaving it to --fit.
-        Flash Attention selector (Auto / On / Off, passed as -fa).
-    Advanced tab (each option is a checkbox or field instead of a flag to remember):
-        Memory and performance: KV cache type (f16 / q8_0 / q4_0, as -ctk/-ctv; a quantized cache does not work with Flash Attention forced off, and the launcher warns about that), KV cache in system RAM (--no-kv-offload), locking the model in RAM and loading it fully instead of memory-mapping it (--mlock / --no-mmap, or --load-mode on a llama-server that has replaced them; the launcher checks which), recommended with MoE experts on the CPU, CPU threads (-t), batch / micro-batch (-b / -ub) and parallel slots (-np), each with an Auto checkbox.
+    Model tab, below the model choice, in one scrollable page (each option is a checkbox or field instead of a flag to remember):
+        Context and offload: context size, GPU layers, MoE experts on CPU.
+        Memory and performance: Flash Attention (Auto / On / Off, passed as -fa), KV cache type (f16 / q8_0 / q4_0, as -ctk/-ctv; a quantized cache does not work with Flash Attention forced off, and the launcher warns about that), KV cache in system RAM (--no-kv-offload), locking the model in RAM and loading it fully instead of memory-mapping it (--mlock / --no-mmap, or --load-mode on a llama-server that has replaced them; the launcher checks which), recommended with MoE experts on the CPU, CPU threads (-t), batch / micro-batch (-b / -ub) and parallel slots (-np), each with an Auto checkbox.
         Chat: thinking mode Auto / On / Off (--reasoning) and a thinking budget (--reasoning-budget), Jinja chat template (unchecked passes --no-jinja), and the multimodal projector: an mmproj*.gguf file next to the model is detected and can be loaded (--mmproj), optionally kept on the CPU (--no-mmproj-offload).
         Default sampling: temperature, top-p, top-k and min-p, each sent only when checked; clients can still override them per request.
         Other: Context Shift, Prometheus metrics endpoint (--metrics), skip the warm-up run (--no-warmup).
@@ -57,7 +57,7 @@ Key Features
         Integrated log viewer (Log tab) with Copy and Clear buttons; it comes to the front when the server fails to start or stops unexpectedly.
         Hints from the server log: known llama-server warnings (automatic fitting skipped, Flash Attention turned off, no Context Shift support, out of memory) are explained above the log. Where there is one obvious fix, a link next to the hint applies it (e.g. "Turn off Context Shift"), and "Restart the server" starts it again with the new settings.
         Configurable server port (also used for the health check).
-        Extra Arguments field (Advanced tab) for any other llama-server flags (e.g. --seed 42 --repeat-penalty 1.1), appended last so they can override defaults.
+        Extra Arguments field (Model tab) for any other llama-server flags (e.g. --seed 42 --repeat-penalty 1.1), appended last so they can override defaults.
     Localization: English and Ukrainian; the language follows the system locale.
 
 Technical Stack
@@ -114,7 +114,7 @@ How to Use
     On the Model tab, choose the models folder, then pick a model from the list (or Browse for a single .gguf file).
     Check the model info and VRAM hint; for large MoE models try "MoE experts on CPU".
     Enable Auto for Context Size and GPU Layers to let the launcher find the optimal settings.
-    Optionally fine-tune the model on the Advanced tab (e.g. a q8_0 KV cache to fit a longer context into VRAM).
+    Optionally fine-tune the other options further down the Model tab (e.g. a q8_0 KV cache to fit a longer context into VRAM).
     Click Start Server at the right end of the tab bar.
     By default, the server will be accessible at http://127.0.0.1:8080 (change the port on the Server tab).
     Watch speed and resource use on the Monitor tab; the server output is on the Log tab.

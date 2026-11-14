@@ -1331,7 +1331,7 @@ QStringList MainWindow::buildArguments() const
     if (ui->ctxShiftCheck->isChecked())
         arguments << "--context-shift";
 
-    // Advanced tab
+    // Memory and performance
     if (const int kv = ui->kvCacheCombo->currentIndex(); kv > 0)
         arguments << "-ctk" << kKvCacheTypes.at(kv) << "-ctv" << kKvCacheTypes.at(kv);
     if (ui->kvOnCpuCheck->isChecked())
@@ -2114,7 +2114,7 @@ void MainWindow::updateUiState()
     if (kvNeedsFa)
         ui->kvWarningLabel->setText(QStringLiteral("<span style='color:#d35400'>&#9888; %1</span>")
                                         .arg(tr("A quantized KV cache does not work with Flash Attention forced off. "
-                                                "Set Flash Attention to Auto or On on the Model tab; "
+                                                "Set Flash Attention above to Auto or On; "
                                                 "the server decides by itself whether your GPU can use it.").toHtmlEscaped()));
 
     // MoE options only make sense for MoE models; keep them enabled if metadata is unknown.
@@ -2400,7 +2400,7 @@ int MainWindow::migrateExtraArgs()
 
     if (moved > 0) {
         ui->extraArgsEdit->setText(joinCommand(rest));
-        statusBar()->showMessage(tr("Moved %n option(s) from Extra Arguments to the Advanced tab", nullptr, moved), 5000);
+        statusBar()->showMessage(tr("Moved %n option(s) from Extra Arguments to their own fields", nullptr, moved), 5000);
     }
     return moved;
 }
