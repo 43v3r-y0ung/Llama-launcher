@@ -89,10 +89,39 @@
                       <item row="4" column="1" colspan="2">
                         <widget class="QCheckBox" name="routerCheck">
                           <property name="text">
-                            <string>Serve all models: programs choose one per request</string>
+                            <string>Serve several models: programs choose one per request</string>
                           </property>
                           <property name="toolTip">
-                            <string>llama-server starts as a router (--models-preset): a request names the model in its "model" field, and the server loads it with the parameters remembered for it on this tab, unloading the previous one. The model selected above is loaded at start. Changed parameters are applied without restarting the server.</string>
+                            <string>llama-server starts as a router (--models-preset): a request names the model in its "model" field, and the server loads it with the parameters remembered for it on this tab, unloading the previous one. The model selected above is only the one loaded at start; after that, the model in memory is the one the latest request asked for. Changed parameters are applied without restarting the server.</string>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="5" column="1" colspan="2">
+                        <widget class="QCheckBox" name="routerModelCheck">
+                          <property name="text">
+                            <string>Offer this model to programs</string>
+                          </property>
+                          <property name="toolTip">
+                            <string>Whether programs can ask for the model selected above. A model that is not offered stays in this list with its parameters, but the server does not know about it.</string>
+                          </property>
+                          <property name="checked">
+                            <bool>true</bool>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="6" column="1" colspan="2">
+                        <widget class="QLabel" name="routerInfoLabel">
+                          <property name="text">
+                            <string/>
+                          </property>
+                          <property name="wordWrap">
+                            <bool>true</bool>
+                          </property>
+                          <property name="textFormat">
+                            <enum>Qt::TextFormat::RichText</enum>
+                          </property>
+                          <property name="textInteractionFlags">
+                            <set>Qt::TextInteractionFlag::TextSelectableByMouse</set>
                           </property>
                         </widget>
                       </item>

@@ -184,7 +184,10 @@ private:
     QStringList modelArguments(const QString &modelPath, const QVariantMap &settings) const;
     QStringList serverArguments() const;
     // Router mode: the --models-preset file with every model and its parameters.
-    QString routerPreset(QStringList *names = nullptr, QStringList *skipped = nullptr) const;
+    // currentName: what programs call the model on screen, empty if it is not offered.
+    QString routerPreset(QStringList *names = nullptr, QStringList *skipped = nullptr,
+                         QString *currentName = nullptr) const;
+    void updateRouterInfo(); // the Model tab's lines about serving several models
     bool runningAsRouter() const;
     QString runningModelText() const; // for a router, with the model it has loaded
 

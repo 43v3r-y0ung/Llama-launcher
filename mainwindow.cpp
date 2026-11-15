@@ -219,6 +219,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->moeModeCombo, &QComboBox::currentIndexChanged, this, &MainWindow::updateFitWarning);
     connect(ui->deviceCombo, &QComboBox::currentIndexChanged, this, &MainWindow::updateFitWarning);
     connect(ui->modelCombo, &QComboBox::currentIndexChanged, this, &MainWindow::onModelChanged);
+    connect(ui->routerCheck, &QCheckBox::toggled, this, &MainWindow::updateRouterInfo);
+    connect(ui->routerModelCheck, &QCheckBox::toggled, this, &MainWindow::updateRouterInfo);
     connect(ui->serverPathEdit, &QLineEdit::editingFinished, this, &MainWindow::refreshServerInfo);
     connect(ui->modelsDirEdit, &QLineEdit::editingFinished, this, [this] { rescanModels(); });
     connect(ui->launchAtLoginCheck, &QCheckBox::toggled, this, &MainWindow::onLaunchAtLoginToggled);
@@ -469,6 +471,7 @@ void MainWindow::onMonitorSample(const MonitorSample &s)
         m_routerModel = s.routerModel;
         m_routerLoading = s.routerLoading;
         updateStatusText();
+        updateRouterInfo();
     }
     if (m_whenIdle != IdleNothing && m_status == Status::Running) {
         // Two idle readings in a row, so a request that is just being handed over is not cut off.
@@ -784,6 +787,7 @@ void MainWindow::setStatus(Status status)
 
     updateUiState();
     updatePendingChanges();
+    updateRouterInfo();
 }
 
 QString MainWindow::runningModelText() const
@@ -1013,6 +1017,38 @@ void MainWindow::applyRouterPreset()
         statusBar()->showMessage(msg, 8000);
     });
     updatePendingChanges();
+}
+
+void MainWindow::updateRouterInfo()
+{
+    const bool router = ui->routerCheck->isChecked();
+    ui->routerModelCheck->setVisible(router);
+    ui->routerInfoLabel->setVisible(router);
+    if (!router || m_loading)
+        return;
+
+    QStringList lines;
+    if (!m_currentModelPath.isEmpty()) {
+        QString name;
+        routerPreset(nullptr, nullptr, &name);
+        if (!name.isEmpty())
+            lines << tr("Programs ask for it as <b>%1</b>.").arg(name.toHtmlEscaped());
+        else if (ui->routerModelCheck->isChecked())
+            lines << QStringLiteral("<span style='color:#d35400'>&#9888; %1</span>")
+                         .arg(tr("This model cannot be offered: its path or extra arguments contain ';' or '#'.").toHtmlEscaped());
+    }
+    // The selection above says whose parameters are shown and which model is loaded at start;
+    // what the server holds in memory follows the requests.
+    if (runningAsRouter() && m_status == Status::Running) {
+        if (m_routerModel.isEmpty())
+            lines << tr("The server has no model in memory right now.");
+        else if (m_routerLoading)
+            lines << tr("The server is loading <b>%1</b>: a request asked for it.").arg(m_routerModel.toHtmlEscaped());
+        else
+            lines << tr("In the server's memory now: <b>%1</b> (the model the latest request asked for).")
+                         .arg(m_routerModel.toHtmlEscaped());
+    }
+    ui->routerInfoLabel->setText(lines.join(QStringLiteral("<br>")));
 }
 
 bool MainWindow::runningAsRouter() const
@@ -1266,6 +1302,7 @@ QVariantMap MainWindow::modelSettingsFromUi() const
     s["frequencyPenaltyValue"] = ui->frequencyPenaltySpin->value();
     s["metrics"] = ui->metricsCheck->isChecked();
     s["noWarmup"] = ui->noWarmupCheck->isChecked();
+    s["serve"] = ui->routerModelCheck->isChecked();
     return s;
 }
 
@@ -1443,7 +1480,7 @@ QStringList MainWindow::buildArguments() const
     return arguments;
 }
 
-QString MainWindow::routerPreset(QStringList *names, QStringList *skipped) const
+QString MainWindow::routerPreset(QStringList *names, QStringList *skipped, QString *currentName) const
 {
     // llama-server's preset file: one section per model, named as programs ask for it in the
     // "model" field of a request; the keys are its command line options without the dashes.
@@ -1463,6 +1500,11 @@ QString MainWindow::routerPreset(QStringList *names, QStringList *skipped) const
             continue;
 
         const QVariantMap s = modelSettingsFor(path);
+        // "Offer this model to programs". A model never selected yet is offered: the values on
+        // screen it would start from belong to another model.
+        const bool known = path == m_currentModelPath || QSettings().contains(modelSettingsGroup(path) + QStringLiteral("/path"));
+        if (known && !s.value("serve", true).toBool())
+            continue;
         const QStringList args = modelArguments(path, s) + QProcess::splitCommand(s.value("extraArgs").toString().trimmed());
         QList<QPair<QString, QString>> options; // a repeated option keeps its last value, as on a command line
         bool ok = true;
@@ -1510,8 +1552,11 @@ QString MainWindow::routerPreset(QStringList *names, QStringList *skipped) const
         for (const auto &[key, value] : std::as_const(options))
             ini += key + QStringLiteral(" = ") + value + QLatin1Char('\n');
         // The model on screen is ready right after Start, like without the router.
-        if (path == m_currentModelPath)
+        if (path == m_currentModelPath) {
             ini += kPresetLoadOnStartup;
+            if (currentName)
+                *currentName = name;
+        }
     }
     if (names)
         *names = used;
@@ -1577,7 +1622,8 @@ void MainWindow::startServer()
         }
         const QString preset = routerPreset(&routerModels, &routerSkipped);
         if (routerModels.isEmpty()) {
-            warn(tr("There are no models to serve: choose a models folder or a model first."));
+            warn(tr("There are no models to serve: choose a models folder or a model first, "
+                    "and offer at least one model to programs."));
             return;
         }
         QSaveFile file(ServerProcess::presetFilePath());
@@ -2162,6 +2208,7 @@ void MainWindow::updateModelInfo()
         ui->modelInfoLabel->setText(tr("No model selected."));
         updateUiState();
         updateFitWarning();
+    updateRouterInfo();
         return;
     }
 
@@ -2188,6 +2235,7 @@ void MainWindow::updateModelInfo()
     }
     updateUiState();
     updateFitWarning();
+    updateRouterInfo();
 }
 
 void MainWindow::updateFitWarning()
@@ -2361,6 +2409,7 @@ void MainWindow::loadModelSettings(const QString &modelPath)
     QSettings settings;
     const QString group = modelSettingsGroup(modelPath);
     if (!settings.contains(group + QStringLiteral("/path"))) {
+        ui->routerModelCheck->setChecked(true);
         migrateExtraArgs(); // first time with this model: keep the current values as its starting point
         return;
     }
@@ -2410,6 +2459,7 @@ void MainWindow::loadModelSettings(const QString &modelPath)
     ui->frequencyPenaltySpin->setValue(settings.value("frequencyPenaltyValue", 0.5).toDouble());
     ui->metricsCheck->setChecked(settings.value("metrics", false).toBool());
     ui->noWarmupCheck->setChecked(settings.value("noWarmup", false).toBool());
+    ui->routerModelCheck->setChecked(settings.value("serve", true).toBool());
     settings.endGroup();
 
     migrateExtraArgs();
