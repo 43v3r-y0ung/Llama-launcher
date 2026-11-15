@@ -20,6 +20,9 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QUrl>
+#include <QHash>
+#include <QPair>
+#include <QVariantMap>
 #include <functional>
 
 QT_BEGIN_NAMESPACE
@@ -139,8 +142,10 @@ private:
     QString m_savedDevice;       // device id to select once the device list is loaded
     QString m_gpuName;           // AMD GPU name as llama-server reports it, for the monitor
     int m_probeGeneration = 0;
-    mutable QString m_loadModeFor;  // the executable (path and time) serverHasLoadMode() was read for
-    mutable bool m_hasLoadMode = false;
+    mutable QString m_serverHelpFor; // the executable (path and time) m_serverHelp was read from
+    mutable QByteArray m_serverHelp; // its --help
+    // For models other than the current one: whether the MoE options apply, and the projector file.
+    mutable QHash<QString, QPair<bool, QString>> m_modelFacts;
     bool m_loading = false;      // suppresses change handlers while settings are applied
 
     void setupSystemTray();
@@ -170,11 +175,19 @@ private:
     bool prepareTls(QString *note, QString *error); // makes sure the certificate exists and fits
     void acceptPinnedCert(QNetworkReply *reply) const;
     QStringList buildArguments() const;
+    QVariantMap modelSettingsFromUi() const; // the per-model settings as they are stored
+    QVariantMap modelSettingsFor(const QString &modelPath) const; // on screen for the current model, else stored
+    QStringList modelArguments(const QString &modelPath, const QVariantMap &settings) const;
+    QStringList serverArguments() const;
+    // Router mode: the --models-preset file with every model and its parameters.
+    QString routerPreset(QStringList *names = nullptr, QStringList *skipped = nullptr) const;
+    bool runningAsRouter() const;
 
     QString serverExecutable() const;
     // Whether the llama-server has --load-mode, which replaced --mlock and --no-mmap
     // (read from its --help once per executable and build).
     bool serverHasLoadMode() const;
+    bool serverHasOption(const char *option) const;
     void refreshServerInfo();
     void runServerProbe(const QStringList &args, std::function<void(bool ok, const QString &output)> onDone);
     void populateDevices(const QString &listOutput);

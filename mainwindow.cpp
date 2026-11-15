@@ -48,6 +48,9 @@ enum FlashAttn { FaAuto = 0, FaOn = 1, FaOff = 2 };
 enum Reasoning { ReasoningAuto = 0, ReasoningOn = 1, ReasoningOff = 2 };
 
 // KV cache types offered in kvCacheCombo, by index; index 0 is the server default (f16).
+// The line of the router preset that marks the model to load at start.
+const QString kPresetLoadOnStartup = QStringLiteral("load-on-startup = true\n");
+
 const QStringList kKvCacheTypes = {QStringLiteral("f16"), QStringLiteral("q8_0"), QStringLiteral("q4_0")};
 
 // Inverse of QProcess::splitCommand(): quote tokens that would otherwise be split or mangled.
@@ -718,7 +721,10 @@ void MainWindow::setStatus(Status status)
     updateStatusText();
 
     const bool ready = status == Status::Running;
-    if (ready && previous != Status::Running)
+    // A router has no slots of its own: the models run in processes it starts on request,
+    // so whether a request is in progress is not known (and "when idle" is not offered).
+    const bool router = runningAsRouter();
+    if (ready && previous != Status::Running && !router)
         m_monitor->setServer(serverUrl(), m_server->info().apiKey, m_runningHttps ? m_runningCert : QSslCertificate());
     else if (status == Status::Stopped) {
         m_monitor->setServer(QUrl(), QString());
@@ -733,8 +739,8 @@ void MainWindow::setStatus(Status status)
     m_menuStartAction->setEnabled(!running);
     m_menuStopAction->setEnabled(running);
     m_menuRestartAction->setEnabled(running);
-    m_restartIdleAction->setEnabled(running);
-    m_stopIdleAction->setEnabled(running);
+    m_restartIdleAction->setEnabled(running && !router);
+    m_stopIdleAction->setEnabled(running && !router);
 
     if (m_trayIcon) {
         m_startAction->setEnabled(!running);
@@ -896,12 +902,25 @@ void MainWindow::updatePendingChanges()
     if (ui->apiKeyEdit->text().trimmed() != running.apiKey)
         changes << tr("API key changed");
     changes << diffArguments(running.args, buildArguments());
+    if (runningAsRouter() && ui->routerCheck->isChecked()) {
+        // The models' parameters are in the preset file the server was started with. Which model
+        // is loaded first does not matter once it runs, so selecting another one changes nothing.
+        QFile file(ServerProcess::presetFilePath());
+        QString written = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        if (written.remove(kPresetLoadOnStartup) != routerPreset().remove(kPresetLoadOnStartup))
+            changes << tr("The models or their parameters changed");
+    }
 
     m_applyButton->setVisible(!changes.isEmpty());
     if (!changes.isEmpty())
         m_applyButton->setToolTip(tr("Settings changed since the server was started:") + QLatin1Char('\n')
                                   + changes.join(QLatin1Char('\n')) + QStringLiteral("\n\n")
                                   + tr("They take effect when the server is restarted."));
+}
+
+bool MainWindow::runningAsRouter() const
+{
+    return m_server->isRunning() && m_server->info().args.contains(QLatin1String("--models-preset"));
 }
 
 void MainWindow::setWhenIdle(int action)
@@ -1104,57 +1123,141 @@ void MainWindow::toggleServer()
     }
 }
 
-QStringList MainWindow::buildArguments() const
+QVariantMap MainWindow::modelSettingsFromUi() const
 {
+    QVariantMap s;
+    s["contextSize"] = ui->contextSizeCombo->currentText();
+    s["contextAuto"] = ui->contextAutoCheck->isChecked();
+    s["gpuLayers"] = ui->gpuLayersSpin->value();
+    s["gpuAuto"] = ui->gpuAutoCheck->isChecked();
+    // The device list is filled by an asynchronous --list-devices probe; a server started
+    // before it arrives (autostart) still has to use the saved device.
+    s["device"] = ui->deviceCombo->count() > 0 ? ui->deviceCombo->currentData().toString() : m_savedDevice;
+    s["moeMode"] = ui->moeModeCombo->currentIndex();
+    s["moeLayers"] = ui->moeLayersSpin->value();
+    s["flashAttn"] = ui->flashAttnCombo->currentIndex();
+    s["contextShift"] = ui->ctxShiftCheck->isChecked();
+    s["extraArgs"] = ui->extraArgsEdit->text();
+    s["kvCache"] = kKvCacheTypes.at(qMax(0, ui->kvCacheCombo->currentIndex()));
+    s["kvOnCpu"] = ui->kvOnCpuCheck->isChecked();
+    s["mlock"] = ui->mlockCheck->isChecked();
+    s["noMmap"] = ui->noMmapCheck->isChecked();
+    s["threads"] = ui->threadsSpin->value();
+    s["threadsAuto"] = ui->threadsAutoCheck->isChecked();
+    s["batch"] = ui->batchSpin->value();
+    s["ubatch"] = ui->ubatchSpin->value();
+    s["batchAuto"] = ui->batchAutoCheck->isChecked();
+    s["parallel"] = ui->parallelSpin->value();
+    s["parallelAuto"] = ui->parallelAutoCheck->isChecked();
+    s["reasoning"] = ui->reasoningCombo->currentIndex();
+    s["reasoningBudget"] = ui->reasoningBudgetSpin->value();
+    s["reasoningUnlimited"] = ui->reasoningUnlimitedCheck->isChecked();
+    s["jinja"] = ui->jinjaCheck->isChecked();
+    s["mmproj"] = ui->mmprojCheck->isChecked();
+    s["mmprojCpu"] = ui->mmprojCpuCheck->isChecked();
+    s["temp"] = ui->tempCheck->isChecked();
+    s["tempValue"] = ui->tempSpin->value();
+    s["topP"] = ui->topPCheck->isChecked();
+    s["topPValue"] = ui->topPSpin->value();
+    s["topK"] = ui->topKCheck->isChecked();
+    s["topKValue"] = ui->topKSpin->value();
+    s["minP"] = ui->minPCheck->isChecked();
+    s["minPValue"] = ui->minPSpin->value();
+    s["presencePenalty"] = ui->presencePenaltyCheck->isChecked();
+    s["presencePenaltyValue"] = ui->presencePenaltySpin->value();
+    s["frequencyPenalty"] = ui->frequencyPenaltyCheck->isChecked();
+    s["frequencyPenaltyValue"] = ui->frequencyPenaltySpin->value();
+    s["metrics"] = ui->metricsCheck->isChecked();
+    s["noWarmup"] = ui->noWarmupCheck->isChecked();
+    return s;
+}
+
+QVariantMap MainWindow::modelSettingsFor(const QString &modelPath) const
+{
+    if (modelPath != m_currentModelPath) {
+        QSettings settings;
+        settings.beginGroup(modelSettingsGroup(modelPath));
+        if (settings.contains("path")) {
+            QVariantMap s;
+            const QStringList keys = settings.childKeys();
+            for (const QString &key : keys)
+                s[key] = settings.value(key);
+            return s;
+        }
+    }
+    // The model on screen, or one never selected yet: it starts from the values shown,
+    // as selecting it would (see loadModelSettings()).
+    return modelSettingsFromUi();
+}
+
+// The arguments that belong to one model, without its "Extra Arguments". The defaults for missing
+// keys are those of loadModelSettings().
+QStringList MainWindow::modelArguments(const QString &modelPath, const QVariantMap &s) const
+{
+    auto on = [&s](const char *key, bool def = false) { return s.value(QLatin1String(key), def).toBool(); };
+    auto integer = [&s](const char *key, int def) { return QString::number(s.value(QLatin1String(key), def).toInt()); };
+    // QString::number() is locale-independent, as llama-server expects.
+    auto real = [&s](const char *key, double def) { return QString::number(s.value(QLatin1String(key), def).toDouble()); };
+
+    // What the file itself says: whether the MoE options apply, and the projector next to it.
+    bool moeApplicable;
+    QString mmproj;
+    if (modelPath == m_currentModelPath) {
+        moeApplicable = !m_modelInfo.valid || m_modelInfo.isMoe();
+        mmproj = m_mmprojPath;
+    } else {
+        auto it = m_modelFacts.constFind(modelPath);
+        if (it == m_modelFacts.constEnd()) {
+            const GgufInfo info = readGgufInfo(modelPath);
+            it = m_modelFacts.insert(modelPath, {!info.valid || info.isMoe(), findMmproj(modelPath)});
+        }
+        moeApplicable = it->first;
+        mmproj = it->second;
+    }
+
     QStringList arguments;
-    arguments << "--model" << ui->modelCombo->currentData().toString();
+    arguments << "--model" << modelPath;
 
-    if (ui->gpuAutoCheck->isChecked())
-        arguments << "-ngl" << "auto";
-    else
-        arguments << "-ngl" << QString::number(ui->gpuLayersSpin->value());
+    const bool gpuAuto = on("gpuAuto");
+    arguments << "-ngl" << (gpuAuto ? QStringLiteral("auto") : integer("gpuLayers", 35));
 
-    if (ui->contextAutoCheck->isChecked())
-        arguments << "-c" << "0";
-    else
-        arguments << "-c" << ui->contextSizeCombo->currentText();
+    const QString contextSize = s.value("contextSize").toString();
+    arguments << "-c" << (on("contextAuto") || contextSize.isEmpty() ? QStringLiteral("0") : contextSize);
 
     // --fit adjusts the parameters left on "auto", but llama-server skips it entirely when
     // -ngl is set by hand ("n_gpu_layers already set by user ... abort"). So it is useful
     // only with automatic GPU layers; otherwise turn it off rather than have it silently fail.
-    arguments << "--fit" << (ui->gpuAutoCheck->isChecked() ? "on" : "off");
+    arguments << "--fit" << (gpuAuto ? "on" : "off");
 
-    // The device list is filled by an asynchronous --list-devices probe; a server started
-    // before it arrives (autostart) still has to use the saved device.
-    const QString device = ui->deviceCombo->count() > 0 ? ui->deviceCombo->currentData().toString() : m_savedDevice;
+    const QString device = s.value("device").toString();
     if (!device.isEmpty())
         arguments << "--device" << device;
 
-    if (ui->moeModeCombo->isEnabled()) {
-        switch (ui->moeModeCombo->currentIndex()) {
+    if (moeApplicable) {
+        switch (s.value("moeMode").toInt()) {
         case MoeAll: arguments << "--cpu-moe"; break;
-        case MoeFirstN: arguments << "--n-cpu-moe" << QString::number(ui->moeLayersSpin->value()); break;
+        case MoeFirstN: arguments << "--n-cpu-moe" << integer("moeLayers", 20); break;
         default: break;
         }
     }
 
-    switch (ui->flashAttnCombo->currentIndex()) {
+    switch (s.value("flashAttn").toInt()) {
     case FaOn: arguments << "-fa" << "on"; break;
     case FaOff: arguments << "-fa" << "off"; break;
     default: break; // Auto: server default
     }
 
-    if (ui->ctxShiftCheck->isChecked())
+    if (on("contextShift"))
         arguments << "--context-shift";
 
     // Memory and performance
-    if (const int kv = ui->kvCacheCombo->currentIndex(); kv > 0)
+    if (const int kv = kKvCacheTypes.indexOf(s.value("kvCache").toString()); kv > 0)
         arguments << "-ctk" << kKvCacheTypes.at(kv) << "-ctv" << kKvCacheTypes.at(kv);
-    if (ui->kvOnCpuCheck->isChecked())
+    if (on("kvOnCpu"))
         arguments << "--no-kv-offload";
     // Newer llama-server has one --load-mode instead of --mlock and --no-mmap, and refuses those.
-    const bool mlock = ui->mlockCheck->isChecked();
-    const bool noMmap = ui->noMmapCheck->isChecked();
+    const bool mlock = on("mlock");
+    const bool noMmap = on("noMmap");
     if ((mlock || noMmap) && serverHasLoadMode()) {
         arguments << "--load-mode" << (mlock ? (noMmap ? "mlock" : "mmap+mlock") : "none");
     } else {
@@ -1163,47 +1266,53 @@ QStringList MainWindow::buildArguments() const
         if (noMmap)
             arguments << "--no-mmap";
     }
-    if (!ui->threadsAutoCheck->isChecked())
-        arguments << "-t" << QString::number(ui->threadsSpin->value());
-    if (!ui->batchAutoCheck->isChecked())
-        arguments << "-b" << QString::number(ui->batchSpin->value())
-                  << "-ub" << QString::number(ui->ubatchSpin->value());
-    if (!ui->parallelAutoCheck->isChecked())
-        arguments << "-np" << QString::number(ui->parallelSpin->value());
+    if (!on("threadsAuto", true))
+        arguments << "-t" << integer("threads", qMax(1, QThread::idealThreadCount() / 2));
+    if (!on("batchAuto", true))
+        arguments << "-b" << integer("batch", 2048) << "-ub" << integer("ubatch", 512);
+    if (!on("parallelAuto", true))
+        arguments << "-np" << integer("parallel", 1);
 
-    switch (ui->reasoningCombo->currentIndex()) {
+    const int reasoning = s.value("reasoning").toInt();
+    switch (reasoning) {
     case ReasoningOn: arguments << "--reasoning" << "on"; break;
     case ReasoningOff: arguments << "--reasoning" << "off"; break;
     default: break;
     }
-    if (ui->reasoningCombo->currentIndex() != ReasoningOff && !ui->reasoningUnlimitedCheck->isChecked())
-        arguments << "--reasoning-budget" << QString::number(ui->reasoningBudgetSpin->value());
-    if (!ui->jinjaCheck->isChecked())
+    if (reasoning != ReasoningOff && !on("reasoningUnlimited", true))
+        arguments << "--reasoning-budget" << integer("reasoningBudget", 2048);
+    if (!on("jinja", true))
         arguments << "--no-jinja";
-    if (ui->mmprojCheck->isChecked() && !m_mmprojPath.isEmpty()) {
-        arguments << "--mmproj" << m_mmprojPath;
-        if (ui->mmprojCpuCheck->isChecked())
+    if (on("mmproj") && !mmproj.isEmpty()) {
+        arguments << "--mmproj" << mmproj;
+        if (on("mmprojCpu"))
             arguments << "--no-mmproj-offload";
     }
 
-    // QString::number() is locale-independent, as llama-server expects.
-    if (ui->tempCheck->isChecked())
-        arguments << "--temp" << QString::number(ui->tempSpin->value());
-    if (ui->topPCheck->isChecked())
-        arguments << "--top-p" << QString::number(ui->topPSpin->value());
-    if (ui->topKCheck->isChecked())
-        arguments << "--top-k" << QString::number(ui->topKSpin->value());
-    if (ui->minPCheck->isChecked())
-        arguments << "--min-p" << QString::number(ui->minPSpin->value());
-    if (ui->presencePenaltyCheck->isChecked())
-        arguments << "--presence-penalty" << QString::number(ui->presencePenaltySpin->value());
-    if (ui->frequencyPenaltyCheck->isChecked())
-        arguments << "--frequency-penalty" << QString::number(ui->frequencyPenaltySpin->value());
+    if (on("temp"))
+        arguments << "--temp" << real("tempValue", 0.8);
+    if (on("topP"))
+        arguments << "--top-p" << real("topPValue", 0.95);
+    if (on("topK"))
+        arguments << "--top-k" << integer("topKValue", 40);
+    if (on("minP"))
+        arguments << "--min-p" << real("minPValue", 0.05);
+    if (on("presencePenalty"))
+        arguments << "--presence-penalty" << real("presencePenaltyValue", 1.5);
+    if (on("frequencyPenalty"))
+        arguments << "--frequency-penalty" << real("frequencyPenaltyValue", 0.5);
 
-    if (ui->metricsCheck->isChecked())
+    if (on("metrics"))
         arguments << "--metrics";
-    if (ui->noWarmupCheck->isChecked())
+    if (on("noWarmup"))
         arguments << "--no-warmup";
+    return arguments;
+}
+
+// The arguments of the server as a whole, whichever models it serves.
+QStringList MainWindow::serverArguments() const
+{
+    QStringList arguments;
     if (ui->noUiCheck->isChecked())
         arguments << "--no-ui";
     if (ui->lanAccessCheck->isChecked())
@@ -1215,13 +1324,101 @@ QStringList MainWindow::buildArguments() const
     // The API key is passed via LLAMA_API_KEY (see startServer) so it does not show up in `ps` or the log.
 
     arguments << "--port" << QString::number(ui->portSpin->value());
+    return arguments;
+}
+
+QStringList MainWindow::buildArguments() const
+{
+    if (ui->routerCheck->isChecked()) {
+        // Router mode: no model of its own. The models and their parameters are in the preset file
+        // (see routerPreset()); one model at a time is kept in memory.
+        return QStringList{"--models-preset", ServerProcess::presetFilePath(), "--models-max", "1"} + serverArguments();
+    }
+
+    const QVariantMap s = modelSettingsFromUi();
+    QStringList arguments = modelArguments(ui->modelCombo->currentData().toString(), s) + serverArguments();
 
     // Extra user-supplied arguments (appended last so they can override defaults)
-    const QString extraArgs = ui->extraArgsEdit->text().trimmed();
+    const QString extraArgs = s.value("extraArgs").toString().trimmed();
     if (!extraArgs.isEmpty())
         arguments << QProcess::splitCommand(extraArgs);
 
     return arguments;
+}
+
+QString MainWindow::routerPreset(QStringList *names, QStringList *skipped) const
+{
+    // llama-server's preset file: one section per model, named as programs ask for it in the
+    // "model" field of a request; the keys are its command line options without the dashes.
+    static const QRegularExpression number(QStringLiteral("^-?[0-9.]+$"));
+    static const QRegularExpression unsafeName(QStringLiteral("[\\]\\[:;#\\s]"));
+    // A value ends at the first ';' or '#' (a comment), and there is no way to quote them.
+    auto representable = [](const QString &v) {
+        return !v.contains(QLatin1Char(';')) && !v.contains(QLatin1Char('#')) && !v.contains(QLatin1Char('\n'));
+    };
+
+    QString ini = QStringLiteral("version = 1\n");
+    QStringList used;
+    for (int i = 0; i < ui->modelCombo->count(); ++i) {
+        const QString path = ui->modelCombo->itemData(i).toString();
+        const QFileInfo file(path);
+        if (path.isEmpty() || !file.exists())
+            continue;
+
+        const QVariantMap s = modelSettingsFor(path);
+        const QStringList args = modelArguments(path, s) + QProcess::splitCommand(s.value("extraArgs").toString().trimmed());
+        QList<QPair<QString, QString>> options; // a repeated option keeps its last value, as on a command line
+        bool ok = true;
+        for (int a = 0; a < args.size(); ++a) {
+            QString key = args.at(a);
+            if (!key.startsWith(QLatin1Char('-')) || number.match(key).hasMatch()) {
+                ok = false; // a value without an option
+                break;
+            }
+            while (key.startsWith(QLatin1Char('-')))
+                key.remove(0, 1);
+            QString value;
+            if (const int eq = key.indexOf(QLatin1Char('=')); eq > 0) { // --option=value
+                value = key.mid(eq + 1);
+                key.truncate(eq);
+            } else if (a + 1 < args.size()
+                       && (!args.at(a + 1).startsWith(QLatin1Char('-')) || number.match(args.at(a + 1)).hasMatch())) {
+                value = args.at(++a);
+            } else {
+                value = QStringLiteral("true"); // a flag
+            }
+            if (key.isEmpty() || !representable(value)) {
+                ok = false;
+                break;
+            }
+            options.removeIf([&key](const QPair<QString, QString> &o) { return o.first == key; });
+            options.append({key, value});
+        }
+        if (!ok) {
+            if (skipped)
+                skipped->append(path);
+            continue;
+        }
+
+        // The file name without ".gguf"; the folder is added when two models share it.
+        const QString baseName = file.completeBaseName().replace(unsafeName, QStringLiteral("_"));
+        QString name = baseName;
+        if (used.contains(name))
+            name = file.dir().dirName().replace(unsafeName, QStringLiteral("_")) + QLatin1Char('/') + baseName;
+        for (int n = 2; used.contains(name); ++n)
+            name = QStringLiteral("%1-%2").arg(baseName).arg(n);
+        used << name;
+
+        ini += QStringLiteral("\n[%1]\n").arg(name);
+        for (const auto &[key, value] : std::as_const(options))
+            ini += key + QStringLiteral(" = ") + value + QLatin1Char('\n');
+        // The model on screen is ready right after Start, like without the router.
+        if (path == m_currentModelPath)
+            ini += kPresetLoadOnStartup;
+    }
+    if (names)
+        *names = used;
+    return ini;
 }
 
 void MainWindow::startServer()
@@ -1229,15 +1426,20 @@ void MainWindow::startServer()
     if (m_server->isRunning())
         return;
 
-    const QString modelPath = ui->modelCombo->currentData().toString();
-    if (modelPath.isEmpty()) {
+    auto warn = [this](const QString &msg) {
         if (isVisible())
-            QMessageBox::warning(this, tr("Warning"), tr("Please select a model first."));
+            QMessageBox::warning(this, tr("Warning"), msg);
         else
-            notify(tr("Llama Launcher"), tr("Please select a model first."), QSystemTrayIcon::Warning);
+            notify(tr("Llama Launcher"), msg, QSystemTrayIcon::Warning);
+    };
+    const bool router = ui->routerCheck->isChecked();
+    const QString modelPath = ui->modelCombo->currentData().toString();
+    if (router) {
+        // Any model the server offers will do; the one selected is only loaded first.
+    } else if (modelPath.isEmpty()) {
+        warn(tr("Please select a model first."));
         return;
-    }
-    if (!QFileInfo::exists(modelPath)) {
+    } else if (!QFileInfo::exists(modelPath)) {
         const QString msg = tr("Model file not found:\n%1").arg(modelPath);
         if (isVisible())
             QMessageBox::warning(this, tr("Warning"), msg);
@@ -1269,14 +1471,36 @@ void MainWindow::startServer()
         return;
     }
 
+    QStringList routerModels, routerSkipped;
+    if (router) {
+        if (!serverHasOption("--models-preset")) {
+            warn(tr("This llama-server cannot serve several models (it has no --models-preset option). "
+                    "Use a newer one, or turn off \"Serve all models\"."));
+            return;
+        }
+        const QString preset = routerPreset(&routerModels, &routerSkipped);
+        if (routerModels.isEmpty()) {
+            warn(tr("There are no models to serve: choose a models folder or a model first."));
+            return;
+        }
+        QSaveFile file(ServerProcess::presetFilePath());
+        QDir().mkpath(QFileInfo(file.fileName()).absolutePath());
+        if (!file.open(QIODevice::WriteOnly) || file.write(preset.toUtf8()) < 0 || !file.commit()) {
+            warn(tr("Could not write %1").arg(file.fileName()));
+            return;
+        }
+    }
+
     saveSettings(); // persist what is about to be used, even if the session ends abruptly
-    addRecentModel(modelPath);
+    if (!modelPath.isEmpty())
+        addRecentModel(modelPath);
 
     ServerProcess::Info info;
     info.exe = exeInfo.absoluteFilePath();
     info.args = buildArguments();
     info.apiKey = ui->apiKeyEdit->text().trimmed();
-    info.modelName = QFileInfo(modelPath).fileName();
+    info.modelName = router ? tr("%n model(s) on request", nullptr, int(routerModels.size()))
+                            : QFileInfo(modelPath).fileName();
     info.port = ui->portSpin->value();
     info.webUi = !ui->noUiCheck->isChecked();
     info.lan = ui->lanAccessCheck->isChecked();
@@ -1297,6 +1521,13 @@ void MainWindow::startServer()
     if (!tlsNote.isEmpty())
         appendLog(tlsNote);
     appendLog(tr("Starting %1 %2").arg(info.exe, joinCommand(info.args)));
+    if (router) {
+        appendLog(tr("Models, as programs name them in the \"model\" field of a request: %1")
+                      .arg(routerModels.join(QStringLiteral(", "))));
+        for (const QString &path : std::as_const(routerSkipped))
+            appendLog(tr("Not served: %1 (its path or extra arguments cannot be written to the preset file: "
+                         "';', '#' or a value without an option)").arg(path));
+    }
 
     QString error;
     if (!m_server->start(info, env, &error)) {
@@ -1628,19 +1859,24 @@ void MainWindow::runServerProbe(const QStringList &args, std::function<void(bool
 
 bool MainWindow::serverHasLoadMode() const
 {
+    return serverHasOption("--load-mode");
+}
+
+bool MainWindow::serverHasOption(const char *option) const
+{
     const QString exe = serverExecutable();
     const QFileInfo info(exe.contains(QLatin1Char('/')) ? exe : QStandardPaths::findExecutable(exe));
     const QString key = info.absoluteFilePath() + QLatin1Char('@')
                         + QString::number(info.lastModified().toMSecsSinceEpoch());
-    if (key != m_loadModeFor) {
+    if (key != m_serverHelpFor) {
         // Read once per build: a rebuilt server may have it, an older one not.
         QProcess help;
         help.setProcessChannelMode(QProcess::MergedChannels);
         help.start(exe, {QStringLiteral("--help")});
-        m_hasLoadMode = help.waitForFinished(5000) && help.readAll().contains("--load-mode");
-        m_loadModeFor = key;
+        m_serverHelp = help.waitForFinished(5000) ? help.readAll() : QByteArray();
+        m_serverHelpFor = key;
     }
-    return m_hasLoadMode;
+    return m_serverHelp.contains(option);
 }
 
 void MainWindow::refreshServerInfo()
@@ -1752,6 +1988,7 @@ void MainWindow::addRecentModel(const QString &path)
 void MainWindow::rescanModels(const QString &selectPath)
 {
     const QString wanted = selectPath.isEmpty() ? ui->modelCombo->currentData().toString() : selectPath;
+    m_modelFacts.clear();
 
     QStringList paths;
     const QString dir = ui->modelsDirEdit->text().trimmed();
@@ -2014,47 +2251,9 @@ void MainWindow::saveModelSettings(const QString &modelPath)
     QSettings settings;
     settings.beginGroup(modelSettingsGroup(modelPath));
     settings.setValue("path", modelPath);
-    settings.setValue("contextSize", ui->contextSizeCombo->currentText());
-    settings.setValue("contextAuto", ui->contextAutoCheck->isChecked());
-    settings.setValue("gpuLayers", ui->gpuLayersSpin->value());
-    settings.setValue("gpuAuto", ui->gpuAutoCheck->isChecked());
-    settings.setValue("device", ui->deviceCombo->count() > 0 ? ui->deviceCombo->currentData().toString() : m_savedDevice);
-    settings.setValue("moeMode", ui->moeModeCombo->currentIndex());
-    settings.setValue("moeLayers", ui->moeLayersSpin->value());
-    settings.setValue("flashAttn", ui->flashAttnCombo->currentIndex());
-    settings.setValue("contextShift", ui->ctxShiftCheck->isChecked());
-    settings.setValue("extraArgs", ui->extraArgsEdit->text());
-    settings.setValue("kvCache", kKvCacheTypes.at(qMax(0, ui->kvCacheCombo->currentIndex())));
-    settings.setValue("kvOnCpu", ui->kvOnCpuCheck->isChecked());
-    settings.setValue("mlock", ui->mlockCheck->isChecked());
-    settings.setValue("noMmap", ui->noMmapCheck->isChecked());
-    settings.setValue("threads", ui->threadsSpin->value());
-    settings.setValue("threadsAuto", ui->threadsAutoCheck->isChecked());
-    settings.setValue("batch", ui->batchSpin->value());
-    settings.setValue("ubatch", ui->ubatchSpin->value());
-    settings.setValue("batchAuto", ui->batchAutoCheck->isChecked());
-    settings.setValue("parallel", ui->parallelSpin->value());
-    settings.setValue("parallelAuto", ui->parallelAutoCheck->isChecked());
-    settings.setValue("reasoning", ui->reasoningCombo->currentIndex());
-    settings.setValue("reasoningBudget", ui->reasoningBudgetSpin->value());
-    settings.setValue("reasoningUnlimited", ui->reasoningUnlimitedCheck->isChecked());
-    settings.setValue("jinja", ui->jinjaCheck->isChecked());
-    settings.setValue("mmproj", ui->mmprojCheck->isChecked());
-    settings.setValue("mmprojCpu", ui->mmprojCpuCheck->isChecked());
-    settings.setValue("temp", ui->tempCheck->isChecked());
-    settings.setValue("tempValue", ui->tempSpin->value());
-    settings.setValue("topP", ui->topPCheck->isChecked());
-    settings.setValue("topPValue", ui->topPSpin->value());
-    settings.setValue("topK", ui->topKCheck->isChecked());
-    settings.setValue("topKValue", ui->topKSpin->value());
-    settings.setValue("minP", ui->minPCheck->isChecked());
-    settings.setValue("minPValue", ui->minPSpin->value());
-    settings.setValue("presencePenalty", ui->presencePenaltyCheck->isChecked());
-    settings.setValue("presencePenaltyValue", ui->presencePenaltySpin->value());
-    settings.setValue("frequencyPenalty", ui->frequencyPenaltyCheck->isChecked());
-    settings.setValue("frequencyPenaltyValue", ui->frequencyPenaltySpin->value());
-    settings.setValue("metrics", ui->metricsCheck->isChecked());
-    settings.setValue("noWarmup", ui->noWarmupCheck->isChecked());
+    const QVariantMap values = modelSettingsFromUi();
+    for (auto it = values.begin(); it != values.end(); ++it)
+        settings.setValue(it.key(), it.value());
     settings.endGroup();
 }
 
@@ -2233,6 +2432,7 @@ void MainWindow::saveSettings()
     settings.setValue("tlsCertFile", ui->certFileEdit->text().trimmed());
     settings.setValue("tlsKeyFile", ui->keyFileEdit->text().trimmed());
     settings.setValue("modelsDir", ui->modelsDirEdit->text().trimmed());
+    settings.setValue("router", ui->routerCheck->isChecked());
     settings.setValue("lastModel", m_currentModelPath);
     settings.setValue("autoStartServer", ui->autoStartServerCheck->isChecked());
     settings.setValue("notifications", ui->notificationsCheck->isChecked());
@@ -2257,6 +2457,7 @@ void MainWindow::loadSettings()
     ui->noUiCheck->setChecked(settings.value("noUi", false).toBool());
     ui->lanAccessCheck->setChecked(settings.value("lanAccess", false).toBool());
     ui->apiKeyEdit->setText(settings.value("apiKey").toString());
+    ui->routerCheck->setChecked(settings.value("router", false).toBool());
     ui->httpsCheck->setChecked(settings.value("https", false).toBool() || ui->lanAccessCheck->isChecked());
     ui->certFileEdit->setText(settings.value("tlsCertFile").toString());
     ui->keyFileEdit->setText(settings.value("tlsKeyFile").toString());

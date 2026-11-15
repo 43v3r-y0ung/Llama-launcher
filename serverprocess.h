@@ -50,6 +50,7 @@ public:
     void stopAndWait(int terminateTimeoutMs);
 
     static QString logFilePath();
+    static QString presetFilePath(); // the models of a server in router mode (--models-preset)
 
     // Supervisor mode: Llama-launcher --supervise <status file> <program> [args...]
     static bool isSupervisorInvocation(int argc, char **argv);

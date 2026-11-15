@@ -86,6 +86,16 @@
                           </property>
                         </widget>
                       </item>
+                      <item row="4" column="1" colspan="2">
+                        <widget class="QCheckBox" name="routerCheck">
+                          <property name="text">
+                            <string>Serve all models: programs choose one per request</string>
+                          </property>
+                          <property name="toolTip">
+                            <string>llama-server starts as a router (--models-preset): a request names the model in its "model" field, and the server loads it with the parameters remembered for it on this tab, unloading the previous one. The model selected above is loaded at start. In this mode the monitor shows no request statistics, and "when idle" actions are not available.</string>
+                          </property>
+                        </widget>
+                      </item>
                       <item row="3" column="1" colspan="2">
                         <widget class="QLabel" name="fitWarningLabel">
                           <property name="text">

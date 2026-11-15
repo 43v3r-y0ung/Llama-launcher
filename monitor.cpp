@@ -216,21 +216,39 @@ void Monitor::sampleProcess(MonitorSample &s, qint64 nowMs)
 {
     if (m_pid <= 0)
         return;
-    const QString base = QStringLiteral("/proc/%1/").arg(m_pid);
+    // The server and the processes it started: in router mode each model runs in a child.
+    QList<qint64> pids{m_pid};
+    for (int i = 0; i < pids.size() && pids.size() < 64; ++i) {
+        // Children are listed per thread, and the server starts them from a worker thread.
+        const QString tasks = QStringLiteral("/proc/%1/task/").arg(pids.at(i));
+        const QStringList threads = QDir(tasks).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &thread : threads) {
+            const QByteArray children = readSmallFile(tasks + thread + QStringLiteral("/children"));
+            for (const QByteArray &child : children.split(' ')) {
+                if (const qint64 pid = child.toLongLong(); pid > 0)
+                    pids << pid;
+            }
+        }
+    }
 
-    const QByteArray status = readSmallFile(base + QStringLiteral("status"));
-    s.procRss = meminfoValue(status, "VmRSS");
-
-    // /proc/<pid>/stat: the command name is in parentheses and may contain spaces;
-    // utime and stime are fields 14 and 15, i.e. 12th and 13th after the closing parenthesis.
-    const QByteArray stat = readSmallFile(base + QStringLiteral("stat"));
-    const int paren = stat.lastIndexOf(')');
-    if (paren < 0)
-        return;
-    const QList<QByteArray> f = stat.mid(paren + 2).split(' ');
-    if (f.size() < 13)
-        return;
-    const quint64 ticks = f.at(11).toULongLong() + f.at(12).toULongLong();
+    quint64 ticks = 0;
+    for (const qint64 pid : std::as_const(pids)) {
+        const QString base = QStringLiteral("/proc/%1/").arg(pid);
+        const qint64 rss = meminfoValue(readSmallFile(base + QStringLiteral("status")), "VmRSS");
+        // /proc/<pid>/stat: the command name is in parentheses and may contain spaces;
+        // utime and stime are fields 14 and 15, i.e. 12th and 13th after the closing parenthesis.
+        const QByteArray stat = readSmallFile(base + QStringLiteral("stat"));
+        const int paren = stat.lastIndexOf(')');
+        const QList<QByteArray> f = paren < 0 ? QList<QByteArray>() : stat.mid(paren + 2).split(' ');
+        if (f.size() < 13) {
+            if (pid == m_pid)
+                return;
+            continue; // a child that has just ended
+        }
+        if (rss > 0)
+            s.procRss = qMax<qint64>(0, s.procRss) + rss;
+        ticks += f.at(11).toULongLong() + f.at(12).toULongLong();
+    }
 
     static const long ticksPerSec = sysconf(_SC_CLK_TCK);
     static const int cpus = qMax(1, QThread::idealThreadCount());

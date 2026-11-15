@@ -103,6 +103,7 @@ QString ServerProcess::stateDir()
 }
 
 QString ServerProcess::logFilePath() { return stateDir() + QStringLiteral("/server.log"); }
+QString ServerProcess::presetFilePath() { return stateDir() + QStringLiteral("/models.ini"); }
 QString ServerProcess::statusFilePath() { return stateDir() + QStringLiteral("/server.status"); }
 QString ServerProcess::stateFilePath() { return stateDir() + QStringLiteral("/server.json"); }
 
