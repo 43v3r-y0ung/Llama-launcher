@@ -104,11 +104,14 @@ void Monitor::setProcessId(qint64 pid)
     m_prevProcMs = 0;
 }
 
-void Monitor::setServer(const QUrl &baseUrl, const QString &apiKey, const QSslCertificate &pinnedCert)
+void Monitor::setServer(const QUrl &baseUrl, const QString &apiKey, const QSslCertificate &pinnedCert, bool router)
 {
     m_serverUrl = baseUrl;
     m_apiKey = apiKey;
     m_pinnedCert = pinnedCert;
+    m_router = router && !baseUrl.isEmpty();
+    m_routerModel.clear();
+    m_routerLoading = false;
     m_prevDecoded = -1;
     m_genTps = 0;
     m_busy = false;
@@ -170,6 +173,8 @@ void Monitor::sample()
         s.busySlots = !m_serverUrl.isEmpty() && s.timeMs - m_slotsSeenMs < 3 * kIntervalMs ? m_busySlots : -1;
         s.ctxUsed = m_ctxUsed;
         s.ctxSize = m_ctxSize;
+        s.routerModel = m_routerModel;
+        s.routerLoading = m_routerLoading;
         s.lastGenTps = m_lastGenTps;
         s.lastPromptTps = m_lastPromptTps;
     }
@@ -338,22 +343,84 @@ void Monitor::readGpuBusy()
 // llama-server
 // ---------------------------------------------------------------------------
 
-void Monitor::pollSlots()
+QNetworkReply *Monitor::get(const QUrl &url)
 {
-    if (m_slotsReply)
-        return; // previous poll still pending
-    QNetworkRequest request(m_serverUrl.resolved(QUrl(QStringLiteral("slots"))));
+    QNetworkRequest request(url);
     request.setTransferTimeout(kIntervalMs - 100);
     if (!m_apiKey.isEmpty())
         request.setRawHeader("Authorization", "Bearer " + m_apiKey.toUtf8());
-    m_slotsReply = m_network->get(request);
-    QNetworkReply *reply = m_slotsReply;
+    QNetworkReply *reply = m_network->get(request);
     connect(reply, &QNetworkReply::sslErrors, this, [this, reply](const QList<QSslError> &errors) {
         // Accept exactly the certificate the launcher started the server with, nothing else.
         if (!m_pinnedCert.isNull() && reply->sslConfiguration().peerCertificate() == m_pinnedCert)
             reply->ignoreSslErrors(errors);
     });
+    return reply;
+}
+
+void Monitor::pollSlots()
+{
+    if (m_slotsReply)
+        return; // previous poll still pending
+    if (!m_router) {
+        requestSlots(QString());
+        return;
+    }
+    // A router has no slots of its own: find the model it has loaded, then ask for that one's.
+    m_slotsReply = get(m_serverUrl.resolved(QUrl(QStringLiteral("models"))));
+    QNetworkReply *reply = m_slotsReply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply] { handleModelsReply(reply); });
+}
+
+void Monitor::requestSlots(const QString &model)
+{
+    QUrl url = m_serverUrl.resolved(QUrl(QStringLiteral("slots")));
+    // autoload=false: asking about a model must never make the router load it.
+    if (!model.isEmpty())
+        url.setQuery(QStringLiteral("model=%1&autoload=false").arg(QString::fromLatin1(QUrl::toPercentEncoding(model))),
+                     QUrl::StrictMode);
+    m_slotsReply = get(url);
+    QNetworkReply *reply = m_slotsReply;
     connect(reply, &QNetworkReply::finished, this, [this, reply] { handleSlotsReply(reply); });
+}
+
+void Monitor::handleModelsReply(QNetworkReply *reply)
+{
+    reply->deleteLater();
+    if (reply == m_slotsReply)
+        m_slotsReply = nullptr;
+    if (reply->error() != QNetworkReply::NoError || m_serverUrl.isEmpty())
+        return;
+
+    QString loaded, loading;
+    const QJsonArray models = QJsonDocument::fromJson(reply->readAll()).object().value(QLatin1String("data")).toArray();
+    for (const QJsonValue &v : models) {
+        const QJsonObject model = v.toObject();
+        const QString state = model.value(QLatin1String("status")).toObject().value(QLatin1String("value")).toString();
+        if (state == QLatin1String("loaded") && loaded.isEmpty())
+            loaded = model.value(QLatin1String("id")).toString();
+        else if (state == QLatin1String("loading") && loading.isEmpty())
+            loading = model.value(QLatin1String("id")).toString();
+    }
+    m_routerLoading = !loading.isEmpty();
+    m_routerModel = m_routerLoading ? loading : loaded;
+    if (m_routerLoading || loaded.isEmpty()) {
+        noSlots();
+        // A model is loaded because a request asked for it: the server is not idle then.
+        m_busy = m_routerLoading;
+    } else {
+        requestSlots(loaded);
+    }
+}
+
+void Monitor::noSlots()
+{
+    m_busy = false;
+    m_busySlots = 0;
+    m_genTps = 0;
+    m_prevDecoded = -1;
+    m_ctxUsed = m_ctxSize = -1;
+    m_slotsSeenMs = QDateTime::currentMSecsSinceEpoch();
 }
 
 void Monitor::handleSlotsReply(QNetworkReply *reply)

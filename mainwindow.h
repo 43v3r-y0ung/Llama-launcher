@@ -83,6 +83,7 @@ private slots:
     void applyLogFilter();       // shows the lines that match the Log tab filter
     bool logLineVisible(const QString &line) const;
     void copyCommandLine();
+    void applyRouterPreset();    // has the running router read the models' parameters again
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -108,6 +109,7 @@ private:
     QAction *m_menuRestartAction = nullptr;
     QAction *m_restartIdleAction = nullptr;
     QToolButton *m_applyButton = nullptr;     // "Restart to Apply", shown while settings differ from the running server
+    QMenu *m_applyMenu = nullptr;             // the ways to restart; not offered when a router can apply the change as it runs
     QTimer *m_pendingTimer = nullptr;
     QToolButton *m_tuneMoeButton = nullptr;
     QStringList m_logLines;      // the whole log; the view may show only the lines matching the filter
@@ -118,6 +120,8 @@ private:
     WhenIdle m_whenIdle = IdleNothing; // done once no request is being processed
     int m_idleSamples = 0;
     int m_busySlots = -1;        // from the latest monitor sample
+    QString m_routerModel;       // router mode: the model that is loaded or being loaded, empty if none
+    bool m_routerLoading = false;
     QNetworkAccessManager *m_networkManager;
     QTimer *m_healthTimer;
     QTimer *m_killTimer;         // force-kills the server if it ignores SIGTERM
@@ -182,6 +186,7 @@ private:
     // Router mode: the --models-preset file with every model and its parameters.
     QString routerPreset(QStringList *names = nullptr, QStringList *skipped = nullptr) const;
     bool runningAsRouter() const;
+    QString runningModelText() const; // for a router, with the model it has loaded
 
     QString serverExecutable() const;
     // Whether the llama-server has --load-mode, which replaced --mlock and --no-mmap

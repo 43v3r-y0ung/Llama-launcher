@@ -45,6 +45,10 @@ struct MonitorSample
     bool busy = false;              // a slot is processing a request
     int busySlots = -1;             // requests being processed according to /slots; -1 if /slots is not answering
     int ctxUsed = -1, ctxSize = -1; // tokens in the fullest slot
+
+    // llama-server as a router of several models
+    QString routerModel;            // the model it has loaded or is loading, empty if none
+    bool routerLoading = false;
 };
 
 // Samples system, AMD GPU and llama-server statistics once per second and keeps a short history.
@@ -66,7 +70,10 @@ public:
     void setProcessId(qint64 pid);
     // Server to poll for slot statistics once it answers /health; empty URL stops polling.
     // pinnedCert: for an HTTPS server, the exact certificate it presents (self-signed or local CA).
-    void setServer(const QUrl &baseUrl, const QString &apiKey, const QSslCertificate &pinnedCert = QSslCertificate());
+    // router: the server runs its models as processes of their own and has no slots itself;
+    // the statistics are then those of the model it has loaded.
+    void setServer(const QUrl &baseUrl, const QString &apiKey, const QSslCertificate &pinnedCert = QSslCertificate(),
+                   bool router = false);
     // Server output, one line at a time; picks up throughput reports.
     void feedLogLine(const QString &line);
     // Forget the inference figures (new server run).
@@ -86,7 +93,11 @@ private:
     void sampleProcess(MonitorSample &s, qint64 nowMs);
     void sampleGpu(MonitorSample &s);
     void pollSlots();
+    QNetworkReply *get(const QUrl &url);
+    void requestSlots(const QString &model);
+    void handleModelsReply(QNetworkReply *reply);
     void handleSlotsReply(QNetworkReply *reply);
+    void noSlots();
     void findAmdGpu();
     void readGpuBusy();
 
@@ -114,6 +125,9 @@ private:
     QUrl m_serverUrl;
     QString m_apiKey;
     QSslCertificate m_pinnedCert;
+    bool m_router = false;
+    QString m_routerModel;
+    bool m_routerLoading = false;
     QNetworkReply *m_slotsReply = nullptr;
     qint64 m_prevDecoded = -1;      // sum of n_decoded over slots at the previous poll
     qint64 m_prevDecodedMs = 0;

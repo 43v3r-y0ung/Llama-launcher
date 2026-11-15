@@ -144,6 +144,21 @@ QString modelSettingsGroup(const QString &modelPath)
     return QStringLiteral("models/") + QString::fromLatin1(hash);
 }
 
+// The sections of a --models-preset file by model name, to tell which models a change touches.
+QMap<QString, QString> presetSections(const QString &text)
+{
+    QMap<QString, QString> sections;
+    QString name;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']')))
+            name = line.mid(1, line.size() - 2);
+        else if (!name.isEmpty())
+            sections[name] += line + QLatin1Char('\n');
+    }
+    return sections;
+}
+
 QString processErrorText(QProcess::ProcessError error)
 {
     switch (error) {
@@ -449,8 +464,10 @@ void MainWindow::onMonitorSample(const MonitorSample &s)
         ui->serverStatsLabel->setText(tr("The server is not running."));
         return;
     }
-    if (s.busySlots != m_busySlots) {
+    if (s.busySlots != m_busySlots || s.routerModel != m_routerModel || s.routerLoading != m_routerLoading) {
         m_busySlots = s.busySlots;
+        m_routerModel = s.routerModel;
+        m_routerLoading = s.routerLoading;
         updateStatusText();
     }
     if (m_whenIdle != IdleNothing && m_status == Status::Running) {
@@ -474,10 +491,16 @@ void MainWindow::onMonitorSample(const MonitorSample &s)
     if (s.promptProgress >= 0)
         parts << tr("Reading prompt: <b>%1 %</b> at %2 tok/s")
                      .arg(formatNumber(s.promptProgress * 100, 0), formatNumber(s.promptTps, 1));
+    else if (s.routerLoading)
+        parts << tr("Loading %1").arg(s.routerModel.toHtmlEscaped());
     else if (s.busy)
         parts << tr("Generating: <b>%1 tok/s</b>").arg(formatNumber(qMax(0.0, s.genTps), 1));
+    else if (m_status != Status::Running)
+        parts << tr("Loading model");
+    else if (runningAsRouter())
+        parts << (s.routerModel.isEmpty() ? tr("Idle, no model loaded") : tr("Idle (%1)").arg(s.routerModel.toHtmlEscaped()));
     else
-        parts << (m_status == Status::Running ? tr("Idle") : tr("Loading model"));
+        parts << tr("Idle");
     if (s.ctxSize > 0 && s.ctxUsed >= 0)
         parts << tr("Context: %1 / %2 (%3 %)")
                      .arg(s.ctxUsed).arg(s.ctxSize).arg(formatNumber(100.0 * s.ctxUsed / s.ctxSize, 0));
@@ -581,10 +604,15 @@ void MainWindow::setupCornerControls()
     m_applyButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh")));
     m_applyButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_applyButton->setPopupMode(QToolButton::InstantPopup);
-    auto *applyMenu = new QMenu(m_applyButton);
-    applyMenu->addAction(m_menuRestartAction);
-    applyMenu->addAction(m_restartIdleAction);
-    m_applyButton->setMenu(applyMenu);
+    m_applyMenu = new QMenu(m_applyButton);
+    m_applyMenu->addAction(m_menuRestartAction);
+    m_applyMenu->addAction(m_restartIdleAction);
+    m_applyButton->setMenu(m_applyMenu);
+    // Without the menu (see updatePendingChanges()) a click applies the change to the running router.
+    connect(m_applyButton, &QToolButton::clicked, this, [this] {
+        if (!m_applyButton->menu())
+            applyRouterPreset();
+    });
     m_applyButton->hide();
     m_pendingTimer = new QTimer(this);
     m_pendingTimer->setInterval(1000);
@@ -722,10 +750,10 @@ void MainWindow::setStatus(Status status)
 
     const bool ready = status == Status::Running;
     // A router has no slots of its own: the models run in processes it starts on request,
-    // so whether a request is in progress is not known (and "when idle" is not offered).
-    const bool router = runningAsRouter();
-    if (ready && previous != Status::Running && !router)
-        m_monitor->setServer(serverUrl(), m_server->info().apiKey, m_runningHttps ? m_runningCert : QSslCertificate());
+    // and the monitor asks for those of the model that is loaded.
+    if (ready && previous != Status::Running)
+        m_monitor->setServer(serverUrl(), m_server->info().apiKey, m_runningHttps ? m_runningCert : QSslCertificate(),
+                             runningAsRouter());
     else if (status == Status::Stopped) {
         m_monitor->setServer(QUrl(), QString());
         m_monitor->setProcessId(0);
@@ -739,8 +767,8 @@ void MainWindow::setStatus(Status status)
     m_menuStartAction->setEnabled(!running);
     m_menuStopAction->setEnabled(running);
     m_menuRestartAction->setEnabled(running);
-    m_restartIdleAction->setEnabled(running && !router);
-    m_stopIdleAction->setEnabled(running && !router);
+    m_restartIdleAction->setEnabled(running);
+    m_stopIdleAction->setEnabled(running);
 
     if (m_trayIcon) {
         m_startAction->setEnabled(!running);
@@ -751,11 +779,21 @@ void MainWindow::setStatus(Status status)
     if (previous != Status::Running && status == Status::Running) {
         const QUrl lan = lanUrl();
         notify(tr("Llama server is ready"),
-               tr("%1\n%2").arg(m_runningModelName, (lan.isEmpty() ? serverUrl() : lan).toString()));
+               tr("%1\n%2").arg(runningModelText(), (lan.isEmpty() ? serverUrl() : lan).toString()));
     }
 
     updateUiState();
     updatePendingChanges();
+}
+
+QString MainWindow::runningModelText() const
+{
+    // A router serves several models; say which one it holds in memory right now.
+    if (!runningAsRouter() || m_status != Status::Running)
+        return m_runningModelName;
+    if (m_routerModel.isEmpty())
+        return tr("%1, none loaded").arg(m_runningModelName);
+    return (m_routerLoading ? tr("%1, loading %2") : tr("%1, loaded: %2")).arg(m_runningModelName, m_routerModel);
 }
 
 void MainWindow::updateStatusText()
@@ -782,7 +820,7 @@ void MainWindow::updateStatusText()
         const QString url = serverUrl().toString();
         // Links must not wrap in the middle when the status line wraps.
         html += QStringLiteral(" &mdash; %1 &mdash; <span style='white-space:nowrap'><a href='%2'>%2</a></span>")
-                    .arg(m_runningModelName.toHtmlEscaped(), url.toHtmlEscaped());
+                    .arg(runningModelText().toHtmlEscaped(), url.toHtmlEscaped());
         const QString lan = lanUrl().toString();
         if (!lan.isEmpty())
             html += QStringLiteral(" &middot; %1 <span style='white-space:nowrap'><a href='%2'>%2</a></span>")
@@ -799,7 +837,7 @@ void MainWindow::updateStatusText()
         if (!notes.isEmpty())
             tooltip += QStringLiteral(" (%1)").arg(notes.join(QStringLiteral(", ")));
         if (m_status != Status::Stopped)
-            tooltip += tr("\nModel: %1\n%2").arg(m_runningModelName, serverUrl().toString());
+            tooltip += tr("\nModel: %1\n%2").arg(runningModelText(), serverUrl().toString());
         if (m_status != Status::Stopped && !lanUrl().isEmpty())
             tooltip += QLatin1Char('\n') + lanUrl().toString();
         m_trayIcon->setToolTip(tooltip);
@@ -902,20 +940,79 @@ void MainWindow::updatePendingChanges()
     if (ui->apiKeyEdit->text().trimmed() != running.apiKey)
         changes << tr("API key changed");
     changes << diffArguments(running.args, buildArguments());
+    // A router takes the models' parameters from the preset file, which it can read again while
+    // it runs: as long as nothing else changed, no restart is needed.
+    const bool restartNeeded = !changes.isEmpty();
     if (runningAsRouter() && ui->routerCheck->isChecked()) {
-        // The models' parameters are in the preset file the server was started with. Which model
-        // is loaded first does not matter once it runs, so selecting another one changes nothing.
+        // Which model is loaded first does not matter once the server runs, so selecting
+        // another one changes nothing.
         QFile file(ServerProcess::presetFilePath());
         QString written = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
-        if (written.remove(kPresetLoadOnStartup) != routerPreset().remove(kPresetLoadOnStartup))
-            changes << tr("The models or their parameters changed");
+        const QMap<QString, QString> before = presetSections(written.remove(kPresetLoadOnStartup));
+        const QMap<QString, QString> after = presetSections(routerPreset().remove(kPresetLoadOnStartup));
+        for (auto it = before.begin(); it != before.end(); ++it) {
+            if (!after.contains(it.key()))
+                changes << QStringLiteral("\u2212 ") + it.key();
+            else if (after.value(it.key()) != it.value())
+                changes << tr("%1: parameters changed").arg(it.key());
+        }
+        for (auto it = after.begin(); it != after.end(); ++it) {
+            if (!before.contains(it.key()))
+                changes << QStringLiteral("+ ") + it.key();
+        }
     }
+    const bool reloadOnly = !restartNeeded && !changes.isEmpty();
 
     m_applyButton->setVisible(!changes.isEmpty());
-    if (!changes.isEmpty())
-        m_applyButton->setToolTip(tr("Settings changed since the server was started:") + QLatin1Char('\n')
-                                  + changes.join(QLatin1Char('\n')) + QStringLiteral("\n\n")
-                                  + tr("They take effect when the server is restarted."));
+    if (changes.isEmpty())
+        return;
+    // With its menu the button offers the ways to restart; without it, a click applies the change.
+    m_applyButton->setMenu(reloadOnly ? nullptr : m_applyMenu);
+    m_applyButton->setText(reloadOnly ? tr("Apply to Models") : tr("Restart to Apply"));
+    m_applyButton->setToolTip(tr("Settings changed since the server was started:") + QLatin1Char('\n')
+                              + changes.join(QLatin1Char('\n')) + QStringLiteral("\n\n")
+                              + (reloadOnly ? tr("Applied without restarting the server. If a changed model is loaded, "
+                                                 "the server unloads it, which ends its requests in progress; "
+                                                 "the next request loads it again.")
+                                            : tr("They take effect when the server is restarted.")));
+}
+
+void MainWindow::applyRouterPreset()
+{
+    if (!runningAsRouter())
+        return;
+    saveSettings();
+    m_modelFacts.clear(); // a projector may have appeared next to a model
+    QStringList names, skipped;
+    const QString preset = routerPreset(&names, &skipped);
+    if (names.isEmpty())
+        return;
+    QSaveFile file(ServerProcess::presetFilePath());
+    if (!file.open(QIODevice::WriteOnly) || file.write(preset.toUtf8()) < 0 || !file.commit()) {
+        QMessageBox::warning(this, tr("Warning"), tr("Could not write %1").arg(file.fileName()));
+        return;
+    }
+    for (const QString &path : std::as_const(skipped))
+        appendLog(tr("Not served: %1 (its path or extra arguments cannot be written to the preset file: "
+                     "';', '#' or a value without an option)").arg(path));
+
+    // The router reads the preset file again and unloads a loaded model whose parameters changed.
+    QNetworkRequest request(serverUrl().resolved(QUrl(QStringLiteral("models?reload=1"))));
+    request.setTransferTimeout(10000);
+    if (!m_server->info().apiKey.isEmpty())
+        request.setRawHeader("Authorization", "Bearer " + m_server->info().apiKey.toUtf8());
+    QNetworkReply *reply = m_networkManager->get(request);
+    acceptPinnedCert(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const QString msg = reply->error() == QNetworkReply::NoError
+                                ? tr("The models' parameters were applied without a restart.")
+                                : tr("The server did not take the new parameters of the models (%1). Restart it to apply them.")
+                                      .arg(reply->errorString());
+        appendLog(msg);
+        statusBar()->showMessage(msg, 8000);
+    });
+    updatePendingChanges();
 }
 
 bool MainWindow::runningAsRouter() const
@@ -1576,6 +1673,8 @@ void MainWindow::serverStarted()
     m_runningHttps = info.https;
     m_runningCert = info.https ? QSslCertificate(info.certPem) : QSslCertificate();
     m_monitor->resetServerStats();
+    m_routerModel.clear();
+    m_routerLoading = false;
     setStatus(Status::Loading);
     m_healthTimer->start();
 }
