@@ -92,11 +92,24 @@
                             <string>Serve several models: programs choose one per request</string>
                           </property>
                           <property name="toolTip">
-                            <string>llama-server starts as a router (--models-preset): a request names the model in its "model" field, and the server loads it with the parameters remembered for it on this tab, unloading the previous one. The model selected above is only the one loaded at start; after that, the model in memory is the one the latest request asked for. Changed parameters are applied without restarting the server.</string>
+                            <string>llama-server starts as a router (--models-preset): a request names the model in its "model" field, and the server loads it with the parameters remembered for it on this tab, unloading the previous one. The model selected above is at most the one loaded at start; after that, the model in memory is the one the latest request asked for. Changed parameters are applied without restarting the server.</string>
                           </property>
                         </widget>
                       </item>
                       <item row="5" column="1" colspan="2">
+                        <widget class="QCheckBox" name="routerLoadCheck">
+                          <property name="text">
+                            <string>Load the selected model when the server starts</string>
+                          </property>
+                          <property name="toolTip">
+                            <string>Otherwise the server starts with no model in memory and loads one with the first request that asks for it.</string>
+                          </property>
+                          <property name="checked">
+                            <bool>true</bool>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="6" column="1" colspan="2">
                         <widget class="QCheckBox" name="routerModelCheck">
                           <property name="text">
                             <string>Offer this model to programs</string>
@@ -109,7 +122,7 @@
                           </property>
                         </widget>
                       </item>
-                      <item row="6" column="1" colspan="2">
+                      <item row="7" column="1" colspan="2">
                         <widget class="QLabel" name="routerInfoLabel">
                           <property name="text">
                             <string/>

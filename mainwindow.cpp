@@ -1023,6 +1023,7 @@ void MainWindow::updateRouterInfo()
 {
     const bool router = ui->routerCheck->isChecked();
     ui->routerModelCheck->setVisible(router);
+    ui->routerLoadCheck->setVisible(router);
     ui->routerInfoLabel->setVisible(router);
     if (!router || m_loading)
         return;
@@ -1553,7 +1554,8 @@ QString MainWindow::routerPreset(QStringList *names, QStringList *skipped, QStri
             ini += key + QStringLiteral(" = ") + value + QLatin1Char('\n');
         // The model on screen is ready right after Start, like without the router.
         if (path == m_currentModelPath) {
-            ini += kPresetLoadOnStartup;
+            if (ui->routerLoadCheck->isChecked())
+                ini += kPresetLoadOnStartup;
             if (currentName)
                 *currentName = name;
         }
@@ -2582,6 +2584,7 @@ void MainWindow::saveSettings()
     settings.setValue("tlsKeyFile", ui->keyFileEdit->text().trimmed());
     settings.setValue("modelsDir", ui->modelsDirEdit->text().trimmed());
     settings.setValue("router", ui->routerCheck->isChecked());
+    settings.setValue("routerLoadAtStart", ui->routerLoadCheck->isChecked());
     settings.setValue("lastModel", m_currentModelPath);
     settings.setValue("autoStartServer", ui->autoStartServerCheck->isChecked());
     settings.setValue("notifications", ui->notificationsCheck->isChecked());
@@ -2607,6 +2610,7 @@ void MainWindow::loadSettings()
     ui->lanAccessCheck->setChecked(settings.value("lanAccess", false).toBool());
     ui->apiKeyEdit->setText(settings.value("apiKey").toString());
     ui->routerCheck->setChecked(settings.value("router", false).toBool());
+    ui->routerLoadCheck->setChecked(settings.value("routerLoadAtStart", true).toBool());
     ui->httpsCheck->setChecked(settings.value("https", false).toBool() || ui->lanAccessCheck->isChecked());
     ui->certFileEdit->setText(settings.value("tlsCertFile").toString());
     ui->keyFileEdit->setText(settings.value("tlsKeyFile").toString());
